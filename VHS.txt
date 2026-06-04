@@ -1,0 +1,81 @@
+shader_type canvas_item;
+
+uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_nearest;
+
+// --- 1. THE PIXEL GRID ---
+uniform float pixel_size    : hint_range(1.0, 16.0, 1.0)    = 4.0;
+
+// --- 2. TRACKING & WARP (The thin line you liked) ---
+uniform float warp_line_speed     : hint_range(0.0, 1.0)    = 0.15;
+uniform float warp_line_width     : hint_range(0.0, 0.1)    = 0.01;
+uniform float warp_line_intensity : hint_range(0.0, 0.05)   = 0.008;
+
+// --- 3. THE GLITCHES (Subtle pops) ---
+uniform float glitch_intensity : hint_range(0.0, 0.1)       = 0.02;
+uniform float glitch_frequency : hint_range(0.0, 1.0)       = 0.1;
+
+// --- 4. TAPE JITTER (General subtle wobble) ---
+uniform float jitter_amount    : hint_range(0.0, 0.01)      = 0.001;
+
+// --- 5. COLOR & NOISE ---
+uniform float chroma_offset : hint_range(0.0, 0.02)         = 0.003;
+uniform float saturation    : hint_range(0.0, 2.0)          = 0.85;
+uniform float contrast      : hint_range(0.5, 1.5)          = 1.1;
+uniform float grain_amount  : hint_range(0.0, 0.1)          = 0.03;
+uniform vec3  color_tint                                    = vec3(0.95, 1.0, 0.95);
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+float rand(vec2 co) {
+    return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+// ── Fragment ──────────────────────────────────────────────────────────────────
+
+void fragment() {
+    vec2 screen_res = 1.0 / SCREEN_PIXEL_SIZE;
+    vec2 grid_res = screen_res / pixel_size;
+    float time_snap = floor(TIME * 12.0); // Slowed down glitch timing
+
+    // A. Tracking Warp Line
+    float warp_y = fract(TIME * warp_line_speed);
+    float dist_to_warp = abs(UV.y - warp_y);
+    float warp_mask = smoothstep(warp_line_width, 0.0, dist_to_warp);
+    float warp_shift = warp_mask * warp_line_intensity;
+
+    // B. Random Glitch Jumps
+    float g_seed = rand(vec2(floor(UV.y * grid_res.y * 0.2), time_snap));
+    float glitch = step(1.0 - glitch_frequency, g_seed) * (rand(vec2(time_snap)) - 0.5) * glitch_intensity;
+
+    // C. General Jitter
+    float jitter = (rand(vec2(time_snap)) - 0.5) * jitter_amount;
+
+    // D. Apply all distortions then LOCK TO GRID
+    // This is the most important part: the environment stays pixelated!
+    vec2 distorted_uv = UV + vec2(warp_shift + glitch + jitter, 0.0);
+    vec2 fixed_uv = floor(distorted_uv * grid_res) / grid_res;
+    fixed_uv = clamp(fixed_uv, 0.0, 1.0);
+
+    // E. Sample with Chromatic Aberration
+    // We shift by a multiple of the pixel size so the "bleed" looks chunky too
+    float shift = chroma_offset;
+    float r = texture(screen_texture, fixed_uv + vec2(shift, 0.0)).r;
+    float g = texture(screen_texture, fixed_uv).g;
+    float b = texture(screen_texture, fixed_uv - vec2(shift, 0.0)).b;
+
+    vec3 color = vec3(r, g, b);
+
+    // F. Color Grading
+    float luma = dot(color, vec3(0.299, 0.587, 0.114));
+    color = mix(vec3(luma), color, saturation) * color_tint;
+    color = (color - 0.5) * contrast + 0.5;
+
+    // G. Grain (Static screen noise)
+    color += (rand(UV + fract(TIME)) - 0.5) * grain_amount;
+
+    // H. Subtle Vignette
+    float dist = distance(UV, vec2(0.5));
+    color *= smoothstep(0.8, 0.45, dist);
+
+    COLOR = vec4(clamp(color, 0.0, 1.0), 1.0);
+}
